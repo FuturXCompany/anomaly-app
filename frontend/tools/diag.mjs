@@ -14,8 +14,8 @@ const server = await createServer({
   logLevel: 'silent',
 });
 
-console.log('DIAG root:', server.config.root);
-console.log('DIAG allow:', JSON.stringify(server.config.server.fs?.allow));
+console.log('DIAG command:', server.config.command);
+console.log('DIAG plugins:', server.config.plugins.map((plugin) => plugin.name).join(','));
 console.log('DIAG exists:', existsSync(setup));
 
 const resolved = await server.pluginContainer.resolveId(setup);
