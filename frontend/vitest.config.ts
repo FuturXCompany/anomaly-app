@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
@@ -20,10 +21,24 @@ const packages = [
   '@testing-library/jest-dom',
 ];
 
+// The test server runs without HTTP middleware, so Vite's own file loader is not
+// part of the pipeline and `load` returns nothing for a file on disk. This plugin
+// reads the file instead, for every absolute path that exists.
+const loadFromDisk = {
+  name: 'load-from-disk',
+  enforce: 'post' as const,
+  load(id: string) {
+    const file = id.split('?')[0];
+    if (!path.isAbsolute(file)) return null;
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) return null;
+    return fs.readFileSync(file, 'utf8');
+  },
+};
+
 export default defineConfig({
   root: repoRoot,
   cacheDir: path.join(modules, '.vite'),
-  plugins: [react()],
+  plugins: [react(), loadFromDisk],
   resolve: {
     alias: Object.fromEntries(packages.map((name) => [name, path.join(modules, name)])),
   },
