@@ -102,6 +102,8 @@ function resolveColumns(results: DetectionResult, chart: ChartState): { x: strin
  * Builds the Plotly traces for the current view. Normal and anomaly points
  * differ by shape and colour, and every trace carries the same `customdata` and
  * `hovertemplate` pair so the tooltip shows the same fields in both views.
+ * A trace without any point is left out, so a run that flagged nothing shows no
+ * empty anomaly series in the legend.
  */
 export function buildChartData(
   results: DetectionResult,
@@ -146,22 +148,24 @@ export function buildChartData(
   const anomalies = points(anomalyIndexes);
   const traces: PlotlyTrace[] = [];
 
-  const normalTrace: PlotlyTrace = {
-    type: 'scattergl',
-    mode: chart.mode === 'timeseries' ? 'lines+markers' : 'markers',
-    name: 'Normal',
-    x: normal.x,
-    y: normal.y,
-    customdata: normal.customdata,
-    hovertemplate,
-    marker: { color: NORMAL_COLOR, size: 6, opacity: 0.75, symbol: 'circle' },
-  };
-  if (chart.mode === 'timeseries') {
-    normalTrace.line = { color: NORMAL_COLOR, width: 1 };
+  if (normal.x.length > 0) {
+    const normalTrace: PlotlyTrace = {
+      type: 'scattergl',
+      mode: chart.mode === 'timeseries' ? 'lines+markers' : 'markers',
+      name: 'Normal',
+      x: normal.x,
+      y: normal.y,
+      customdata: normal.customdata,
+      hovertemplate,
+      marker: { color: NORMAL_COLOR, size: 6, opacity: 0.75, symbol: 'circle' },
+    };
+    if (chart.mode === 'timeseries') {
+      normalTrace.line = { color: NORMAL_COLOR, width: 1 };
+    }
+    traces.push(normalTrace);
   }
-  traces.push(normalTrace);
 
-  if (chart.showAnomalies) {
+  if (chart.showAnomalies && anomalies.x.length > 0) {
     traces.push({
       type: 'scattergl',
       mode: 'markers',
