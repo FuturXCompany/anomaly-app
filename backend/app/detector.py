@@ -15,6 +15,7 @@ from sklearn.preprocessing import StandardScaler
 
 from .config import (
     IMPUTATION,
+    MIN_ROWS_FOR_DETECTION,
     MODEL_NAME,
     N_ESTIMATORS,
     N_JOBS,
@@ -65,12 +66,23 @@ def detect(
 
     row_count = len(matrix)
     column_count = len(columns)
-    if row_count == 0 or column_count == 0:
+    if row_count < MIN_ROWS_FOR_DETECTION:
         raise ApiError(
             422,
             "insufficient_rows",
-            f"Detection needs at least 10 data rows; this dataset has {row_count}.",
-            {"row_count": row_count, "min_rows_for_detection": 10},
+            f"Detection needs at least {MIN_ROWS_FOR_DETECTION} data rows; "
+            f"this dataset has {row_count}.",
+            {
+                "row_count": row_count,
+                "min_rows_for_detection": MIN_ROWS_FOR_DETECTION,
+            },
+        )
+    if column_count == 0:
+        raise ApiError(
+            422,
+            "no_columns_selected",
+            "Select at least one numeric column to analyse.",
+            {},
         )
 
     features = np.empty((row_count, column_count), dtype=float)
