@@ -24,6 +24,6 @@ try {
 }
 
 console.log('DIAG npm ci failed:', failed);
-for (const line of output.trim().split('\n').slice(-14)) {
+for (const line of output.trim().split('\n').slice(0, 22)) {
   console.log(`DIAG| ${line}`);
 }
