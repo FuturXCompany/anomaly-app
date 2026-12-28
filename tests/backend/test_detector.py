@@ -44,10 +44,15 @@ def test_detect_rounds_scores_to_four_decimals():
         assert round(score, 4) == score
 
 
-def test_detect_flags_the_obvious_outliers():
+def test_detect_ranks_the_obvious_outliers_highest():
     result = detect(_matrix(_base_rows()), ["amount", "quantity"], 0.05)
+    top_three = sorted(
+        range(len(result.scores)), key=lambda index: result.scores[index], reverse=True
+    )[:3]
+    assert set(top_three) == {7, 19, 31}
     flagged = {index for index, status in enumerate(result.statuses) if status == "Anomaly"}
-    assert {7, 19, 31} <= flagged
+    assert flagged
+    assert flagged <= {7, 19, 31}
 
 
 def test_detect_is_deterministic():

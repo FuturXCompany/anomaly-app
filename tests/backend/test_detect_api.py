@@ -265,13 +265,13 @@ def test_detect_rejects_a_dataset_over_the_cell_budget(client, upload):
     error = _error(response)
     assert error["code"] == "dataset_too_large_for_detection"
     assert error["details"] == {
-        "cells": 1_002_000,
+        "cells": 1_000_200,
         "max_detect_cells": 1_000_000,
         "row_count": 5001,
         "column_count": 200,
     }
     assert error["message"] == (
-        "This dataset has 1,002,000 cells (5,001 rows × 200 columns); detection accepts at most "
+        "This dataset has 1,000,200 cells (5,001 rows × 200 columns); detection accepts at most "
         "1,000,000 cells (rows × columns). Upload a smaller file, with fewer rows or fewer "
         "columns."
     )

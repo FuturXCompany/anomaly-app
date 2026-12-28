@@ -96,11 +96,11 @@ def test_warnings_carry_columns_or_row_indexes(upload, csv_text):
 
 
 def test_repaired_rows_warning_lists_row_indexes(upload):
-    text = "a,b\n1,2\n3\n4,5,6\n"
-    body = upload(text).json()
+    lines = ["a,b", "3", "4,5,6"] + ["1,2"] * 20
+    body = upload("\n".join(lines) + "\n").json()
     warning = next(w for w in body["warnings"] if w["code"] == "repaired_rows")
     assert warning["count"] == 2
-    assert warning["row_indexes"] == [1, 2]
+    assert warning["row_indexes"] == [0, 1]
     assert "columns" not in warning
 
 
@@ -250,13 +250,13 @@ def test_upload_rejects_too_many_rows(upload):
 
 
 def test_upload_keeps_malformed_rows_and_reports_them(upload):
-    text = "a,b\n1,2\n3\n4,5,6\n"
-    response = upload(text)
+    lines = ["a,b", "3", "4,5,6"] + ["1,2"] * 20
+    response = upload("\n".join(lines) + "\n")
     assert response.status_code == 201
     body = response.json()
-    assert body["row_count"] == 3
-    assert body["sample_rows"][1]["values"] == ["3", None]
-    assert body["sample_rows"][2]["values"] == ["4", "5"]
+    assert body["row_count"] == 22
+    assert body["sample_rows"][0]["values"] == ["3", None]
+    assert body["sample_rows"][1]["values"] == ["4", "5"]
 
 
 def test_delete_discards_a_dataset(client, upload):
