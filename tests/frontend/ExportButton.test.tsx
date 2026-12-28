@@ -20,6 +20,16 @@ beforeEach(() => {
   });
 });
 
+/** Reads a Blob as text through FileReader, which jsdom implements. */
+function readBlobText(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsText(blob);
+  });
+}
+
 describe('ExportButton', () => {
   it('is disabled until a detection run has finished', () => {
     render(<ExportButton results={null} fileName={null} />);
@@ -51,7 +61,7 @@ describe('ExportButton', () => {
 
     expect(createObjectURL).toHaveBeenCalledTimes(1);
     const blob = createObjectURL.mock.calls[0][0];
-    const text = await blob.text();
+    const text = await readBlobText(blob);
 
     expect(text.startsWith('\uFEFF')).toBe(true);
     expect(text).toContain('date,amount,quantity,region,notes,Anomaly Score,Status');

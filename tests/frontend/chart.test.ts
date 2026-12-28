@@ -76,7 +76,7 @@ describe('buildHoverTemplate', () => {
     const template = buildHoverTemplate(wide, ['col_1', 'col_2']);
     expect(template).toContain('col_1: %{customdata[1]}');
     expect(template).toContain('col_2: %{customdata[2]}');
-    expect(template).toContain('col_3: %{customdata[3]}');
+    expect(template).not.toContain('col_3:');
     expect(template).not.toContain('col_4:');
     expect(template).toContain('\u2026 23 more columns in the results table');
     expect(template).toContain('Anomaly score: %{customdata[26]:.4f}');
