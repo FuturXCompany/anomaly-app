@@ -163,7 +163,7 @@ def test_upload_accepts_an_uppercase_extension(upload):
 
 
 def test_upload_rejects_a_file_over_ten_mebibytes(upload):
-    payload = b"a,b\n" + b"1,2\n" * 2_600_000
+    payload = b"a,b\n" + b"1,2\n" * 2_700_000
     assert len(payload) > 10 * 1024 * 1024
     response = upload(payload, file_name="big.csv")
     assert response.status_code == 413
