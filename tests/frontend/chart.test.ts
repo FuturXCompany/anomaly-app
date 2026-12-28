@@ -191,19 +191,17 @@ describe('buildChartData in time-series mode', () => {
 
 describe('buildChartLayout', () => {
   it('titles the axes with the plotted columns', () => {
-    const layout = buildChartLayout(results, scatterChart) as {
-      xaxis: { title: { text: string } };
-      yaxis: { title: { text: string } };
-    };
-    expect(layout.xaxis.title.text).toBe('amount');
-    expect(layout.yaxis.title.text).toBe('quantity');
+    const layout = buildChartLayout(results, scatterChart);
+    const xaxis = layout.xaxis as { title: { text: string } };
+    const yaxis = layout.yaxis as { title: { text: string } };
+    expect(xaxis.title.text).toBe('amount');
+    expect(yaxis.title.text).toBe('quantity');
   });
 
   it('titles the x axis with the datetime column in time-series mode', () => {
-    const layout = buildChartLayout(results, timeseriesChart) as {
-      xaxis: { title: { text: string } };
-    };
-    expect(layout.xaxis.title.text).toBe('date');
+    const layout = buildChartLayout(results, timeseriesChart);
+    const xaxis = layout.xaxis as { title: { text: string } };
+    expect(xaxis.title.text).toBe('date');
   });
 });
 

@@ -92,8 +92,8 @@ describe('UploadPanel', () => {
 
   it('shows progress and blocks a second upload while uploading', () => {
     renderPanel({ phase: 'uploading', progress: 42 });
-    const bar = screen.getByRole('progressbar');
-    expect(bar).toHaveValue(42);
+    const bar = screen.getByRole('progressbar') as HTMLProgressElement;
+    expect(bar.value).toBe(42);
     expect(screen.getByText('42%')).toBeInTheDocument();
     expect(screen.getByLabelText('Choose file')).toBeDisabled();
   });
