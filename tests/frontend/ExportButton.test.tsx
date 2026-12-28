@@ -33,15 +33,17 @@ describe('ExportButton', () => {
 
   it('states how skipped rows are handled', () => {
     render(<ExportButton results={results} fileName="sales.csv" />);
-    expect(screen.getByText(/skipped while parsing the file are not in the table/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/skipped while parsing the file are not in the table/),
+    ).toBeInTheDocument();
   });
 
   it('downloads a CSV built from the same rows the table renders', async () => {
     const clicked: { anchor: HTMLAnchorElement | null } = { anchor: null };
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
+    vi.spyOn(HTMLElement.prototype, 'click').mockImplementation(function (
+      this: HTMLElement,
     ) {
-      clicked.anchor = this;
+      clicked.anchor = this as HTMLAnchorElement;
     });
 
     render(<ExportButton results={results} fileName="sales.csv" />);

@@ -82,7 +82,8 @@ export function UploadPanel({ config, phase, progress, error, onFileSelected }: 
   };
 
   const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
-    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    const related = event.relatedTarget as Node | null | undefined;
+    if (related && event.currentTarget.contains(related)) return;
     setIsDragging(false);
   };
 
