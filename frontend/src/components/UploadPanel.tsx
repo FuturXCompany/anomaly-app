@@ -28,6 +28,7 @@ export function UploadPanel({ config, phase, progress, error, onFileSelected }: 
   const busy = phase === 'uploading';
   const maxBytes = config?.max_file_size_bytes ?? DEFAULT_MAX_FILE_SIZE_BYTES;
   const accepted = config?.accepted_extensions ?? DEFAULT_ACCEPTED_EXTENSIONS;
+  const acceptAttribute = accepted.join(',');
   const limitMib = (maxBytes / (1024 * 1024)).toFixed(0);
 
   const validate = (file: File): { code: string; message: string } | null => {
@@ -116,7 +117,7 @@ export function UploadPanel({ config, phase, progress, error, onFileSelected }: 
             id="csv-file-input"
             className="visually-hidden"
             type="file"
-            accept=".csv"
+            accept={acceptAttribute}
             onChange={handleChange}
             disabled={busy}
             aria-describedby="upload-help"
