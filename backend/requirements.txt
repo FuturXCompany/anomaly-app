@@ -1,6 +1,9 @@
-fastapi==0.111.0
-uvicorn[standard]==0.30.1
-python-multipart==0.0.9
-pandas==2.2.2
-numpy==1.26.4
-scikit-learn==1.4.2
+# Runtime dependencies. Bounded ranges keep the major versions the architecture
+# names while letting pip pick a release that has wheels for the interpreter in
+# use (the CI runner tracks the newest Python).
+fastapi>=0.111,<1.0
+uvicorn>=0.30,<1.0
+python-multipart>=0.0.9,<1.0
+pandas>=2.2,<3.0
+numpy>=1.26,<3.0
+scikit-learn>=1.4,<2.0
