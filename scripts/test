@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Runs every test of the project. Exits non-zero when any stage fails.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "${ROOT}"
+
+FAILED=0
+
+run_stage() {
+  local name="$1"
+  shift
+  echo ""
+  echo "==> ${name}"
+  if "$@"; then
+    echo "--- ${name}: passed"
+  else
+    echo "--- ${name}: FAILED"
+    FAILED=1
+  fi
+}
+
+# ------------------------------------------------------------------ backend --
+VENV="backend/.venv"
+if [ ! -x "${VENV}/bin/python" ]; then
+  echo "==> backend: creating the virtual environment"
+  if python3 -m venv "${VENV}"; then
+    "${VENV}/bin/python" -m pip install --quiet --upgrade pip
+    "${VENV}/bin/python" -m pip install --quiet \
+      -r backend/requirements.txt -r backend/requirements-dev.txt
+  else
+    echo "--- backend: could not create the virtual environment"
+    FAILED=1
+  fi
+fi
+
+if [ -x "${VENV}/bin/python" ]; then
+  run_stage "backend tests" "${VENV}/bin/python" -m pytest
+else
+  echo ""
+  echo "==> backend tests: skipped (no virtual environment)"
+fi
+
+# ----------------------------------------------------------------- frontend --
+if [ -f frontend/package.json ]; then
+  if [ ! -d frontend/node_modules ]; then
+    run_stage "frontend install" bash -c 'cd frontend && npm ci'
+  fi
+  run_stage "frontend typecheck" bash -c 'cd frontend && npx tsc --noEmit'
+  run_stage "frontend unit tests" bash -c 'cd frontend && npx vitest run --config vitest.config.ts'
+  run_stage "frontend build" bash -c 'cd frontend && npm run build'
+else
+  echo ""
+  echo "==> frontend: skipped (frontend/package.json is not present)"
+fi
+
+# ---------------------------------------------------------------------- e2e --
+if [ -d tests/e2e ] && [ -f frontend/dist/index.html ]; then
+  run_stage "end to end tests" "${VENV}/bin/python" -m pytest tests/e2e
+else
+  echo ""
+  echo "==> end to end tests: skipped (the frontend build is not present)"
+fi
+
+echo ""
+if [ "${FAILED}" -ne 0 ]; then
+  echo "Some test stages failed."
+  exit 1
+fi
+echo "All test stages passed."
+exit 0
