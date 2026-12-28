@@ -18,7 +18,7 @@ data rules, algorithm, frontend structure, deployment and tests.
 | Layer | Choice | Why |
 | --- | --- | --- |
 | Backend language | **Python 3.11** | The detection work is Python-native; the whole backend is one language. |
-| Backend framework | **FastAPI 0.111+** with **uvicorn** | Typed request/response models (Pydantic v2) that double as the API contract, automatic 422 validation, and a single process that can also serve the static frontend. |
+| Backend framework | **FastAPI 0.111+** with **uvicorn** | Typed request/response models (Pydantic v2) that double as the API contract, automatic 422 validation, and a single process that can also serve the static frontend. `GZipMiddleware` (stdlib-level Starlette middleware, no extra dependency) compresses JSON responses over 1 KiB, which keeps the detection response small over the wire. |
 | CSV parsing | **pandas 2.x** (`read_csv`) + the stdlib `csv` module for sniffing | Handles BOM, CRLF, quoting and delimiter sniffing correctly; pandas is already a scikit-learn dependency. |
 | ML | **scikit-learn 1.4+** — `IsolationForest` + `StandardScaler` | Unsupervised, no labelled data, no training step for the user, deterministic with a fixed `random_state`, and fast enough for 10,000 rows in a few seconds. |
 | Backend tests | **pytest** + `fastapi.testclient` | No network, no external services; the app is exercised in-process. |
@@ -83,7 +83,7 @@ anomaly-app/
 │       ├── lib/
 │       │   ├── csv.ts             # RFC 4180 serialiser + download trigger
 │       │   ├── format.ts          # score/percentage formatting
-│       │   └── chart.ts           # Plotly trace/layout builders
+│       │   └── chart.ts           # Plotly trace/layout + customdata/hovertemplate builders
 │       └── components/
 │           ├── UploadPanel.tsx
 │           ├── PreviewPanel.tsx
@@ -108,6 +108,7 @@ anomaly-app/
 │   │   ├── reducer.test.ts
 │   │   ├── csv.test.ts
 │   │   ├── format.test.ts
+│   │   ├── chart.test.ts
 │   │   ├── UploadPanel.test.tsx
 │   │   ├── ResultsTable.test.tsx
 │   │   └── AnomalyChart.test.tsx
@@ -133,17 +134,17 @@ Backend and frontend work never touch the same files: the backend owns `backend/
   error envelope. A handler for `RequestValidationError` converts FastAPI's default 422 body into
   the same envelope, so **every** non-2xx response has one shape.
 - **`csv_parser.py`** — pure functions: `decode(bytes) -> (text, encoding)`,
-  `sniff_delimiter(text) -> str`, `parse(text, delimiter) -> ParsedCsv`. No FastAPI imports, so it
-  is unit-testable on its own.
+  `sniff_delimiter(text) -> str` (`""` when the file is a consistent single-column table),
+  `parse(text, delimiter) -> ParsedCsv`. No FastAPI imports, so it is unit-testable on its own.
 - **`store.py`** — `DatasetStore`: `put(dataset) -> dataset_id`, `get(dataset_id) -> Dataset | None`,
   `delete(dataset_id)`. Holds at most **8** datasets, evicts least-recently-used, and expires
   entries after **60 minutes**. In-process memory only: the server runs with **one** uvicorn
   worker (`--workers 1`), which is what makes the store consistent.
 - **`detector.py`** — `detect(matrix, columns, contamination) -> DetectionResult`. Pure numpy /
   scikit-learn, no FastAPI imports.
-- **`main.py`** — creates the app, registers routers under `/api`, mounts the built frontend
-  (`frontend/dist`, or `/app/static` in the image) at `/` with an SPA fallback to `index.html`,
-  and registers the error handlers.
+- **`main.py`** — creates the app, adds `GZipMiddleware(minimum_size=1024)`, registers routers
+  under `/api`, mounts the built frontend (`frontend/dist`, or `/app/static` in the image) at `/`
+  with an SPA fallback to `index.html`, and registers the error handlers.
 
 ### Static serving
 
@@ -174,10 +175,79 @@ These rules are the contract for `csv_parser.py` and are surfaced to the user as
 | Maximum columns | **200** |
 | Encoding | Try `utf-8-sig` (strips a UTF-8 BOM), then `utf-8`, then `cp1252`. The encoding used is reported. |
 | Line endings | `\n`, `\r\n` and `\r` are all accepted (the file is read with `newline=''`). |
-| Delimiter | Sniffed from the first 64 KiB among `,`, `;`, `\t`, `\|`; falls back to `,` when sniffing fails. The delimiter used is reported. |
+| Delimiter | Sniffed from the first 64 KiB among `,`, `;`, `\t`, `|`. See *Delimiter detection* below. The delimiter used is reported. |
 | Header | The first non-empty row is the header and supplies the column names. |
 
-**Column names**
+### Order of checks
+
+The first failing check is the response; later checks do not run.
+
+1. `file` part present → `400 missing_file`
+2. extension is `.csv` → `415 unsupported_file_type`
+3. size ≤ 10 MiB → `413 file_too_large`
+4. size > 0 bytes → `422 empty_file`
+5. decodable with one of the accepted encodings → `422 csv_parse_error` (`reason: undecodable`)
+6. a delimiter is detected, or the file is a consistent single-column table →
+   `422 csv_parse_error` (`reason: no_delimiter`)
+7. the header row parses → `422 csv_parse_error` (`reason: broken_header`); then
+   ≤ 200 columns → `422 too_many_columns`
+8. the data rows parse → `422 csv_parse_error` (`reason: broken_quoting`)
+9. at least one data row survives → `422 empty_file`; at most 50 000 → `422 too_many_rows`
+
+### `csv_parse_error`: when the whole file is refused
+
+`csv_parse_error` is a **structural** failure: the file as a whole cannot be read as a CSV table.
+It is returned in exactly these four cases, never for an individual malformed row, and is
+reported in `details.reason`:
+
+| `reason` | Condition |
+| --- | --- |
+| `undecodable` | The bytes are not valid `utf-8-sig`, `utf-8` or `cp1252`. |
+| `no_delimiter` | None of `,` `;` `\t` `|` produces a consistent table (see below) and the file is not a consistent single-column table. |
+| `broken_header` | The header row itself raises `csv.Error`, for example an unterminated `"`. |
+| `broken_quoting` | More than **10 %** of the non-empty lines raise `csv.Error`. |
+
+On `csv_parse_error` no dataset is created and no `dataset_id` is returned; the page stays on
+the upload step and accepts another file (issue #9).
+
+### Malformed rows: repaired or skipped, never fatal
+
+A malformed **row** never aborts an upload that has a valid structure. It is handled inside the
+dataset and reported as a warning; the response is still `201`:
+
+| Situation | Handling | Reported as |
+| --- | --- | --- |
+| Fewer fields than the header | Padded with empty fields, row kept | `repaired_rows` |
+| More fields than the header | Extra fields dropped, row kept | `repaired_rows` |
+| A row raises `csv.Error` (at most 10 % of lines) | Row dropped, not in the dataset | `skipped_rows` |
+| Value does not parse as a number inside a numeric column | Treated as missing | `non_numeric_values` |
+| Value is empty or a missing-value token | Treated as missing | `missing_values` |
+
+The boundary is therefore purely quantitative: **up to and including 10 % of the non-empty
+lines may fail to parse and are skipped row by row; above 10 % the file is refused with
+`csv_parse_error` / `broken_quoting`.** A row that merges with the next one because of a broken
+quote still parses as one row whose field count differs from the header, so it is repaired as
+in the table above.
+
+### Delimiter detection
+
+A candidate delimiter (`,`, `;`, `\t`, `|`) qualifies when
+
+- it appears in the header row, and
+- the field count it produces on the header row equals the modal field count of at least **90 %**
+  of the sampled non-empty rows.
+
+The sample is the first 64 KiB of the decoded text (the whole file when smaller). If several
+candidates qualify, the one with the highest share of consistent rows wins; ties are broken in the
+order `,`, `;`, `\t`, `|`.
+
+If no candidate qualifies, the file is still accepted **only** as a consistent single-column
+table: none of the four candidate characters occurs anywhere in the sample, the header row has
+exactly one field, every non-empty line parses to exactly one field without `csv.Error`, and at
+least one data row exists. Such a file is reported with `"delimiter": ""` and a `single_column`
+warning (issue #6). Anything else is `422 csv_parse_error` / `no_delimiter` (issue #9).
+
+### Column names
 
 - Names are kept **exactly as they appear in the file** (spaces, punctuation and non-ASCII
   characters preserved). Only a UTF-8 BOM is removed.
@@ -185,25 +255,21 @@ These rules are the contract for `csv_parser.py` and are surfaced to the user as
 - A duplicate name gets `_2`, `_3`, … appended (first occurrence keeps the original).
 - Both cases emit a `renamed_columns` warning listing the final names.
 
-**Rows**
+### Rows
 
 - A completely empty line is ignored and is not counted as a data row.
-- A row with **fewer** fields than the header is padded with empty fields → counted as *repaired*.
-- A row with **more** fields than the header has the extra fields dropped → counted as *repaired*.
-- A row that raises `csv.Error` (broken quoting, undecodable bytes) is dropped → counted as
-  *skipped*, with its 0-based source row index.
 - Repaired rows stay in the dataset and appear in the preview, the results table and the export.
   Skipped rows are absent from all three. The UI states this next to the download control.
 - `row_index` is the 0-based position of a row in the parsed dataset (after empty lines and
   skipped rows are removed). It is stable and is what the table, chart and export order by.
 
-**Missing values**
+### Missing values
 
 A field is *missing* when its trimmed value is empty or one of
 `NA`, `N/A`, `NaN`, `nan`, `null`, `NULL`, `None`, `-`, `?` (case-insensitive).
 Missing values are never a reason to reject a file.
 
-**Column typing**
+### Column typing
 
 Each column gets exactly one `type`:
 
@@ -218,21 +284,21 @@ Each column gets exactly one `type`:
 Only `numeric` columns can be selected for detection. `datetime` columns are offered as the
 x-axis of the time-series chart view.
 
-**Warnings**
+### Warnings
 
 `warnings` is a list of objects, each with `code`, `message` (a full sentence shown to the user),
-`count`, and either `columns` or `row_indexes`:
+`count`, and either `columns` or `row_indexes`. Example messages:
 
-| `code` | Meaning |
-| --- | --- |
-| `missing_values` | Missing values found; they are imputed with the column median at detection time. |
-| `repaired_rows` | Rows whose field count differed from the header; repaired as described above. |
-| `skipped_rows` | Rows that could not be parsed; excluded from the dataset. |
-| `non_numeric_values` | Non-numeric values inside numeric columns; treated as missing. |
-| `non_numeric_columns` | Columns that are not numeric and cannot be analysed. |
-| `renamed_columns` | Empty or duplicate column names that were renamed. |
-| `no_numeric_columns` | No numeric column exists, so detection cannot run. |
-| `single_column` | The file has only one column. |
+| `code` | Example `message` | Meaning |
+| --- | --- | --- |
+| `missing_values` | "4 values are missing in 2 columns (amount, notes); missing numeric values are imputed with the column median when detection runs." | Missing values found. |
+| `repaired_rows` | "2 rows had a different number of fields than the header and were repaired (row 17: 2 fields added, row 42: 1 field dropped)." | Rows repaired as described above. |
+| `skipped_rows` | "1 row could not be parsed and was left out of the dataset (row 43)." | Rows that could not be parsed, excluded from the dataset. |
+| `non_numeric_values` | "12 values in column amount are not numbers and were treated as missing." | Non-numeric values inside numeric columns. |
+| `non_numeric_columns` | "2 columns (region, notes) are not numeric and cannot be analysed. Numeric columns: amount, quantity." | Columns that cannot be analysed. |
+| `renamed_columns` | "3 column names were empty or duplicated and were renamed: column_4, amount_2, amount_3." | Empty or duplicate column names renamed. |
+| `no_numeric_columns` | "No column in this file is numeric, so detection cannot run." | No numeric column exists. |
+| `single_column` | "This file has one column (amount); detection can run on it." | The file has only one column. |
 
 Warnings never fail an upload.
 
@@ -245,7 +311,8 @@ contamination always produce byte-identical results.
 
 1. **Validate** — `columns` must be non-empty, unique, present in the dataset and of type
    `numeric`; `contamination` must be a number in `[0.001, 0.5]`; the dataset must have at least
-   **10** data rows. Violations return `422` (see *Errors*).
+   **10** data rows; the response must fit the cell budget (see *Limits*). Violations return
+   `422` (see *Errors*).
 2. **Build the matrix** — `X` is `rows × len(columns)` in the order the columns were requested.
    Each cell is coerced to `float`; anything that does not parse becomes `NaN`.
 3. **Impute** — every `NaN` is replaced by the **median of its column** over the analysed rows.
@@ -274,14 +341,15 @@ contamination always produce byte-identical results.
   `null`, and the UI says so.
 - Every row flagged → valid; the UI says so.
 - 10 000 rows × 10 columns × 200 trees runs in a few seconds (well inside the 60 s budget) and the
-  JSON response is about 1.5 MB.
+  JSON response is about 1.5 MB (about 0.3 MB gzipped).
 
 ---
 
 ## API contract
 
 Base path `/api`. All request and response bodies are JSON (`application/json`) except the upload,
-which is `multipart/form-data`. All timestamps are ISO 8601 UTC with a `Z` suffix.
+which is `multipart/form-data`. All timestamps are ISO 8601 UTC with a `Z` suffix. JSON responses
+over 1 KiB are gzipped when the client sends `Accept-Encoding: gzip`.
 
 ### Error envelope
 
@@ -291,33 +359,44 @@ Every non-2xx response has exactly this shape:
 {
   "error": {
     "code": "file_too_large",
-    "message": "The file is 12.4 MB; the maximum is 10 MB.",
+    "message": "The file is 13,000,000 bytes (12.4 MiB); the largest accepted file is 10 MiB (10,485,760 bytes).",
     "details": { "size_bytes": 13000000, "max_file_size_bytes": 10485760 }
   }
 }
 ```
 
-`message` is a complete sentence that can be shown to the user as-is. `details` is an object and
-may be empty.
+`message` is a complete sentence that can be shown to the user as-is. Every message states the
+accepted format or range, so the user knows what to correct without opening this document.
+`details` is an object and may be empty.
 
-| Status | `code` | When |
-| --- | --- | --- |
-| 400 | `missing_file` | The multipart body has no `file` part. |
-| 404 | `dataset_not_found` | Unknown or expired `dataset_id` (including "no file uploaded yet"). |
-| 404 | `not_found` | Unknown `/api` path. |
-| 413 | `file_too_large` | File exceeds 10 MiB. |
-| 415 | `unsupported_file_type` | Extension is not `.csv`. |
-| 422 | `empty_file` | File is 0 bytes or contains no data rows. |
-| 422 | `csv_parse_error` | The file cannot be decoded or parsed as CSV at all. |
-| 422 | `too_many_rows` | More than 50 000 data rows. |
-| 422 | `too_many_columns` | More than 200 columns. |
-| 422 | `no_columns_selected` | `columns` is empty. |
-| 422 | `unknown_column` | A requested column is not in the dataset. |
-| 422 | `duplicate_column` | A column is requested twice. |
-| 422 | `column_not_numeric` | A requested column is not of type `numeric`. |
-| 422 | `invalid_contamination` | Not a number, or outside `[0.001, 0.5]`. |
-| 422 | `insufficient_rows` | Fewer than 10 data rows. |
-| 500 | `internal_error` | Unexpected failure; the message is generic, details are logged. |
+| Status | `code` | `message` | When (and `details`) |
+| --- | --- | --- | --- |
+| 400 | `missing_file` | "No file was received. Send the CSV as a multipart/form-data part named `file`." | The multipart body has no `file` part. |
+| 404 | `dataset_not_found` | "This dataset is no longer available. Datasets expire 60 minutes after upload and are lost when the server restarts; upload the file again." | Unknown or expired `dataset_id`, including "no file uploaded yet". |
+| 404 | `not_found` | "There is no API endpoint at this path. The available endpoints are GET /api/health, GET /api/config, POST /api/datasets, DELETE /api/datasets/{id} and POST /api/detect." | Unknown `/api` path. |
+| 413 | `file_too_large` | "The file is 13,000,000 bytes (12.4 MiB); the largest accepted file is 10 MiB (10,485,760 bytes)." | File exceeds 10 MiB. `details`: `size_bytes`, `max_file_size_bytes`. |
+| 415 | `unsupported_file_type` | "book.xlsx is not accepted. Upload a file with the .csv extension (for example sales.csv)." | Extension is not `.csv`. `details`: `file_name`, `accepted_extensions`. |
+| 422 | `empty_file` | "The file is empty. Upload a .csv file with a header row and at least one data row." / "The file has a header row but no data rows. Upload a .csv file with at least one data row." | File is 0 bytes, or no data row survives parsing. |
+| 422 | `csv_parse_error` | One message per `reason`, see the table below. | The file has no usable CSV structure. `details`: `reason`. |
+| 422 | `too_many_rows` | "The file has 60,000 data rows; the maximum is 50,000." | More than 50 000 data rows. `details`: `row_count`, `max_rows`. |
+| 422 | `too_many_columns` | "The file has 240 columns; the maximum is 200." | More than 200 columns. `details`: `column_count`, `max_columns`. |
+| 422 | `no_columns_selected` | "Select at least one numeric column to analyse." | `columns` is empty. |
+| 422 | `unknown_column` | "Column revenue does not exist in this dataset. Available columns: date, amount, quantity, region, notes." | A requested column is not in the dataset. `details`: `column`, `available_columns`. |
+| 422 | `duplicate_column` | "Column amount was selected more than once. List each column once." | A column is requested twice. `details`: `column`. |
+| 422 | `column_not_numeric` | "Column region is not numeric and cannot be analysed. Numeric columns you can select: amount, quantity." | A requested column is not of type `numeric`. `details`: `column`, `type`, `numeric_columns`. |
+| 422 | `invalid_contamination` | "Sensitivity must be a number between 0.001 and 0.5, for example 0.05." | Not a number, or outside `[0.001, 0.5]`. `details`: `contamination`, `min`, `max`. |
+| 422 | `insufficient_rows` | "Detection needs at least 10 data rows; this dataset has 4." | Fewer than 10 data rows. `details`: `row_count`, `min_rows_for_detection`. |
+| 422 | `dataset_too_large_for_detection` | "This dataset has 10,000,000 cells (50,000 rows × 200 columns); detection accepts at most 1,000,000 cells (rows × columns). Upload a smaller file, with fewer rows or fewer columns." | The detection response would exceed the cell budget. `details`: `cells`, `max_detect_cells`, `row_count`, `column_count`. |
+| 500 | `internal_error` | "The request failed unexpectedly. Try again." | Unexpected failure; details are logged, not returned. |
+
+`csv_parse_error` messages by `details.reason`:
+
+| `reason` | `message` |
+| --- | --- |
+| `undecodable` | "The file is not valid UTF-8 or Windows-1252 text, so it cannot be read as CSV. Save the file as UTF-8 and upload it again." |
+| `no_delimiter` | "No delimiter was found. The file must be a table separated by commas, semicolons, tabs or pipes, with a header row." |
+| `broken_header` | "The header row is not valid CSV, for example an unterminated double quote. Fix the quoting in the first row and upload it again." |
+| `broken_quoting` | "More than 10 % of the lines are not valid CSV (broken quoting). Fix the double quotes in the file and upload it again." |
 
 ### `GET /api/health`
 
@@ -338,6 +417,8 @@ Used by the container `HEALTHCHECK`. It never touches the dataset store.
   "max_file_size_bytes": 10485760,
   "max_rows": 50000,
   "max_columns": 200,
+  "max_detect_cells": 1000000,
+  "max_default_selected_columns": 10,
   "accepted_extensions": [".csv"],
   "sample_rows": 5,
   "score_decimals": 4,
@@ -362,28 +443,38 @@ Upload and parse a CSV. `multipart/form-data` with one part named `file`.
   "row_count": 1200,
   "column_count": 5,
   "columns": [
-    { "index": 0, "name": "date",   "type": "datetime", "missing_count": 0, "sample_values": ["2024-01-01", "2024-01-02"] },
-    { "index": 1, "name": "amount", "type": "numeric",  "missing_count": 3, "sample_values": ["12.5", "8.0"] },
-    { "index": 2, "name": "region", "type": "text",     "missing_count": 0, "sample_values": ["north", "south"] }
+    { "index": 0, "name": "date",     "type": "datetime", "missing_count": 0, "sample_values": ["2024-01-01", "2024-01-02"] },
+    { "index": 1, "name": "amount",   "type": "numeric",  "missing_count": 3, "sample_values": ["12.5", "8.0"] },
+    { "index": 2, "name": "quantity", "type": "numeric",  "missing_count": 0, "sample_values": ["3", "7"] },
+    { "index": 3, "name": "region",   "type": "text",     "missing_count": 0, "sample_values": ["north", "south"] },
+    { "index": 4, "name": "notes",    "type": "text",     "missing_count": 0, "sample_values": ["gift wrap", "pallet"] }
   ],
   "numeric_columns": ["amount", "quantity"],
   "datetime_columns": ["date"],
   "sample_rows": [
-    { "row_index": 0, "values": ["2024-01-01", "12.5", "3", "north", null] }
+    { "row_index": 0, "values": ["2024-01-01", "12.5", "3", "north", "gift wrap"] },
+    { "row_index": 1, "values": ["2024-01-02", null,   "7", "south", "pallet"] }
   ],
   "warnings": [
-    { "code": "missing_values", "message": "3 values are missing in 1 column; they are imputed with the column median when detection runs.", "count": 3, "columns": ["amount"] },
-    { "code": "repaired_rows", "message": "2 rows had a different number of fields than the header and were repaired.", "count": 2, "row_indexes": [17, 42] }
+    { "code": "missing_values", "message": "3 values are missing in 1 column (amount); they are imputed with the column median when detection runs.", "count": 3, "columns": ["amount"] },
+    { "code": "repaired_rows", "message": "2 rows had a different number of fields than the header and were repaired (row 17: 1 field added, row 42: 1 field dropped).", "count": 2, "row_indexes": [17, 42] }
   ],
   "limits": { "max_file_size_bytes": 10485760, "max_rows": 50000, "max_columns": 200 }
 }
 ```
 
-- `columns` is in file order; `sample_values` holds up to 3 non-missing raw values as strings.
-- `sample_rows` holds the first `sample_rows` (5) data rows. `values` is aligned to `columns`;
-  each entry is the raw string from the file, or `null` when the field is missing.
+- `column_count` is always `columns.length`, and `columns` is in file order with `index` running
+  `0 … column_count-1`. `missing_count` is the count of missing values in that column.
+- `sample_values` holds up to 3 non-missing raw values as strings.
+- `numeric_columns` and `datetime_columns` are **subsets of `columns`**: they list the names of the
+  entries whose `type` is `numeric` or `datetime`, in file order, and may be empty. The example
+  above has 5 columns, 2 of which are numeric and 1 datetime.
+- `sample_rows` holds the first `sample_rows` (5) data rows; the example shows 2 of them, and
+  `row_count` is 1200, for brevity. In every row object, **`values` is always exactly
+  `column_count` entries long and aligned 1:1 with `columns`**: `values[j]` is the raw string of
+  `columns[j]`, or `null` when the field is missing. Never a partial array.
 - `warnings` may be empty. `row_indexes` is capped at the first 50 entries; `count` is the total.
-- `numeric_columns` and `datetime_columns` may be empty.
+- `delimiter` is one of `,` `;` `\t` `|`, or `""` for a consistent single-column file.
 
 **Errors** — `400 missing_file`, `413 file_too_large`, `415 unsupported_file_type`,
 `422 empty_file`, `422 csv_parse_error`, `422 too_many_rows`, `422 too_many_columns`.
@@ -433,26 +524,37 @@ Runs detection on a stored dataset.
     "score_decimals": 4
   },
   "columns": [
-    { "index": 0, "name": "date",   "type": "datetime" },
-    { "index": 1, "name": "amount", "type": "numeric" }
+    { "index": 0, "name": "date",     "type": "datetime" },
+    { "index": 1, "name": "amount",   "type": "numeric" },
+    { "index": 2, "name": "quantity", "type": "numeric" },
+    { "index": 3, "name": "region",   "type": "text" },
+    { "index": 4, "name": "notes",    "type": "text" }
   ],
   "rows": [
-    { "row_index": 0, "values": ["2024-01-01", "12.5", "3", "north", null], "score": 0.1023, "status": "Normal" },
-    { "row_index": 1, "values": ["2024-01-02", "980.0", "3", "north", null], "score": 0.9123, "status": "Anomaly" }
+    { "row_index": 0, "values": ["2024-01-01", "12.5", "3", "north", "gift wrap"], "score": 0.1023, "status": "Normal" },
+    { "row_index": 1, "values": ["2024-01-02", null,   "7", "south", "pallet"],    "score": 0.9123, "status": "Anomaly" }
   ]
 }
 ```
 
-- `rows` contains **every** row of the dataset, in `row_index` order, with all original columns.
-- `values` uses the same convention as `sample_rows`: raw strings or `null`.
+- `columns` lists **all** original columns of the dataset in file order — the same list as
+  `POST /api/datasets` returned, so `columns.length === column_count` (5 above).
+- `rows` contains **every** row of the dataset, in `row_index` order, with all original columns; the
+  example shows 2 of the 1200 rows for brevity.
+- **`values` is always aligned 1:1 with `columns`**: every `rows[i].values` has exactly
+  `results.columns.length` entries, in `results.columns` order, using the same raw-string-or-`null`
+  convention as `sample_rows`. It is never a partial array and never a per-selected-column array,
+  even though only the selected columns were modelled. The CSV export builds its header from
+  `results.columns`, so this alignment is what guarantees one exported field per column on every
+  row.
 - `score` is a number rounded to `score_decimals` (4) places; `status` is exactly `"Normal"` or
   `"Anomaly"`.
 - The response is self-contained: the chart, the table and the export all read from it, so a run
-  never has to be repeated.
+  never has to be repeated. Its size is bounded by the cell budget described in *Limits*.
 
 **Errors** — `404 dataset_not_found`, `422 no_columns_selected`, `422 unknown_column`,
 `422 duplicate_column`, `422 column_not_numeric`, `422 invalid_contamination`,
-`422 insufficient_rows`.
+`422 insufficient_rows`, `422 dataset_too_large_for_detection`.
 
 ### Export
 
@@ -501,13 +603,18 @@ interface AppState {
 - `empty` → user picks or drops a file → `uploading` → `POST /api/datasets` → `ready`.
 - `ready` → user selects columns and sensitivity → `POST /api/detect` → `detecting` → `ready`
   with `results` set.
+- A failed upload (including `csv_parse_error`) returns to `empty`: the error is shown next to the
+  upload control and the page stays usable for another file.
 - Uploading a new file **clears** `results`, `selectedColumns`, `sort`, `page`,
   `selectedRowIndex` and `error`, and calls `DELETE /api/datasets/{previous id}`.
 - Running detection again **replaces** `results` and resets `page` to 0 and `selectedRowIndex` to
   `null`; `statusFilter` and `sort` are kept.
-- Defaults after a successful upload: `selectedColumns` = all numeric columns (up to 10, in file
-  order); `chart.xColumn` / `chart.yColumn` = the first two analysed columns, or the first column
-  twice when only one is analysed; `chart.mode = 'scatter'`.
+- Defaults after a successful upload: `selectedColumns` = the first **10** numeric columns in file
+  order (fewer when the dataset has fewer) — `config.max_default_selected_columns`. The cap of 10
+  applies **only to the default**: when a dataset has more than 10 numeric columns the selector
+  shows the note "The first 10 numeric columns are selected by default; you can select more." and
+  the user may tick any number of columns. `chart.xColumn` / `chart.yColumn` = the first two
+  analysed columns, or the first column twice when only one is analysed; `chart.mode = 'scatter'`.
 
 ### Components
 
@@ -516,7 +623,7 @@ interface AppState {
 | `App.tsx` | Layout, reducer, API calls, live-region announcements, section order: upload → preview → detection controls → summary → chart → table → export. |
 | `UploadPanel.tsx` | Drop zone (drag over the whole panel, visible `is-dragging` state) plus a `<input type="file" accept=".csv">` labelled "Choose file". Client-side pre-checks (extension, 0 bytes, size limit from `config`) before uploading. Progress bar while uploading; all controls disabled during upload. |
 | `PreviewPanel.tsx` | Row count, column list in file order with a `numeric` / `datetime` / `text` badge and a missing-value count, the sample-rows table, and the warning list. Explains when no numeric column exists. |
-| `ColumnSelector.tsx` | Checkbox per column. Non-numeric columns are rendered disabled with the text "not numeric — cannot be analysed". |
+| `ColumnSelector.tsx` | Checkbox per column. Non-numeric columns are rendered disabled with the text "not numeric — cannot be analysed". Shows the default-selection note when more than 10 numeric columns exist. |
 | `SensitivityControl.tsx` | Number input plus range slider, `min`/`max`/`step` from `config`, default `0.05`, with the help text "Expected proportion of anomalies. Raising it flags more rows; lowering it flags fewer." |
 | `SummaryMetrics.tsx` | Rows analysed, anomalies found, percentage of anomalies, threshold score. |
 | `AnomalyChart.tsx` | Plotly chart plus its own controls: x/y column selects, scatter/time-series toggle, "Show anomalies" checkbox, "Reset view" button. |
@@ -545,6 +652,46 @@ colour**, and the legend names both series.
 otherwise the row index; y = `chart.yColumn`. Normal rows are a `scattergl` line with circle
 markers, anomalies a separate diamond-marker trace so they stay visible on top.
 
+**Hover tooltip** — Plotly's default tooltip is never used. Every trace carries its own
+`customdata` and an explicit `hovertemplate`, built once per run in `lib/chart.ts`.
+
+- `customdata[i]` for a plotted point is one flat array:
+  `[row_index, value_1 … value_N, score, status]` — the `row_index` from `results.rows[i]`, the
+  row's `values` in `results.columns` order (`null` displayed as `—`), the anomaly `score` and the
+  `status` string. Indices are fixed at build time, so `hovertemplate` is a single string per
+  trace:
+
+  ```
+  <b>Row %{customdata[0]}</b><br>date: %{customdata[1]}<br>amount: %{customdata[2]}<br>
+  quantity: %{customdata[3]}<br>region: %{customdata[4]}<br>notes: %{customdata[5]}<br>
+  Anomaly score: %{customdata[6]:.4f}<br>Status: %{customdata[7]}<extra></extra>
+  ```
+
+  i.e. one `<column name>: %{customdata[j]}` line per original column in `results.columns`
+  order, then `Anomaly score:` with the same 4 decimals as the table and the export, then
+  `Status:`. `<extra></extra>` removes the secondary trace-name box, so the tooltip contains
+  exactly the row's values, its anomaly score and its status. Example output for row 1 of the
+  dataset above:
+
+  ```
+  Row 1
+  date: 2024-01-02
+  amount: —
+  quantity: 7
+  region: south
+  notes: pallet
+  Anomaly score: 0.9123
+  Status: Anomaly
+  ```
+
+- The identical `customdata`/`hovertemplate` pair is used by all three traces and in **both**
+  views: in scatter mode `x`/`y` are the two chosen columns, in time-series mode `x` is the
+  datetime column (or the row index) and `y` the chosen column. Hovering a point therefore shows
+  the same fields in either mode, and the tooltip also works for the selected-row marker.
+- With more than **20** original columns the tooltip is truncated deterministically: the template
+  lists the two plotted columns and the analysed columns, then `… N more columns in the results
+  table` instead of the remaining values. The score and status lines are always present.
+
 **Controls** — all native HTML elements, keyboard operable, in DOM order: x column select, y
 column select, view toggle (two radio buttons), "Show anomalies" checkbox, "Reset view" button
 (calls `Plotly.relayout` to restore the full axis ranges). Plotly's own modebar is kept for
@@ -555,7 +702,8 @@ were detected at this sensitivity."; all rows anomalous: the data still renders 
 "Every row was flagged as an anomaly at this sensitivity."
 
 **Performance** — `scattergl` (WebGL) keeps 10 000 points interactive; the chart is memoised on
-`results`, `chart` and `selectedRowIndex` so table interaction does not re-render it.
+`results`, `chart` and `selectedRowIndex` so table interaction does not re-render it. The
+`customdata` arrays are built once per run, not on every hover.
 
 **Accessibility** — the chart container has `role="img"` and an `aria-label` describing the plot
 ("Scatter plot of amount against quantity for 1200 rows; 60 anomalies are marked with diamonds"),
@@ -583,7 +731,9 @@ holds the same data.
 
 `lib/csv.ts` serialises `results.columns` + `results.rows` with an RFC 4180 writer:
 
-- Header: the original column names, then `Anomaly Score`, then `Status`.
+- Header: the names from `results.columns`, then `Anomaly Score`, then `Status`. Each row has one
+  field per entry of `results.columns` (plus the two added columns), because `values` is aligned
+  1:1 with `columns`.
 - One line per row, in `row_index` order — the same order as the table.
 - A field is quoted when it contains `,`, `"`, `\r` or `\n`; `"` is doubled. Non-ASCII characters
   are written as-is (UTF-8 with a BOM so spreadsheet applications detect the encoding).
@@ -668,11 +818,11 @@ app is exercised in-process.
 
 | Layer | Tool | What it covers |
 | --- | --- | --- |
-| CSV parsing | pytest (`tests/backend/test_csv_parser.py`) | BOM, CRLF, `;` and tab delimiters, quoted fields with commas and newlines, missing-value tokens, numeric/datetime/text typing, repaired and skipped rows, renamed columns, non-ASCII column names, size/row/column limits. |
+| CSV parsing | pytest (`tests/backend/test_csv_parser.py`) | BOM, CRLF, `;` and tab delimiters, quoted fields with commas and newlines, missing-value tokens, numeric/datetime/text typing, repaired and skipped rows, renamed columns, non-ASCII column names, size/row/column limits, each of the four `csv_parse_error` reasons (`undecodable`, `no_delimiter`, `broken_header`, `broken_quoting` at the 10 % boundary), and the consistent single-column file that must still parse. |
 | Detector | pytest (`tests/backend/test_detector.py`) | Median imputation, scaling, score range `[0,1]`, 4-decimal rounding, threshold from contamination, determinism (two runs identical), single column, constant column, all-identical rows, too few rows. |
-| API | pytest + `TestClient` (`tests/backend/test_datasets_api.py`, `test_detect_api.py`, `test_health.py`) | Every endpoint's success shape and every error code in the table above, including the error envelope for FastAPI's own validation failures. |
-| Frontend units | Vitest (`tests/frontend/*.test.ts`) | Reducer transitions, CSV serialiser quoting/escaping and file naming, score and percentage formatting. |
-| Frontend components | Vitest + Testing Library (`tests/frontend/*.test.tsx`) | Upload validation messages, preview rendering, column selector disabling non-numeric columns, table filtering/sorting/pagination, chart trace construction and empty states, export button enablement. `fetch` and Plotly are mocked. |
+| API | pytest + `TestClient` (`tests/backend/test_datasets_api.py`, `test_detect_api.py`, `test_health.py`) | Every endpoint's success shape and every error code in the table above with its message, `values.length === column_count` in both responses, the error envelope for FastAPI's own validation failures, and `dataset_too_large_for_detection` at the cell budget. |
+| Frontend units | Vitest (`tests/frontend/*.test.ts`) | Reducer transitions (including the 10-column default and the return to `empty` after a failed upload), CSV serialiser quoting/escaping and file naming, score and percentage formatting, `customdata`/`hovertemplate` construction in `chart.test.ts`. |
+| Frontend components | Vitest + Testing Library (`tests/frontend/*.test.tsx`) | Upload validation messages, preview rendering, column selector disabling non-numeric columns, table filtering/sorting/pagination, chart trace construction, tooltip template and empty states, export button enablement. `fetch` and Plotly are mocked. |
 | End to end | pytest (`tests/e2e/test_served_app.py`) | With `frontend/dist` built, `GET /` returns the SPA, `GET /assets/*` returns a hashed asset, an unknown `/api` path returns the error envelope, and upload → detect → export-shape works against the served app. Skipped when `frontend/dist/index.html` is absent. |
 
 ### `scripts/test`
@@ -681,11 +831,15 @@ A bash script at `scripts/test`, run from the repository root, that runs **every
 project and exits non-zero when any of them fails:
 
 1. **Backend** — create `backend/.venv` and install `requirements.txt` + `requirements-dev.txt`
-   only if the venv is missing; then `backend/.venv/bin/python -m pytest` (config in
-   `pytest.ini`: `testpaths = tests/backend`, `pythonpath = backend`).
-2. **Frontend** — `npm ci` in `frontend/` only if `frontend/node_modules` is missing; then
-   `npx tsc --noEmit`, `npx vitest run --config frontend/vitest.config.ts`, and `npm run build`.
-3. **End to end** — `backend/.venv/bin/python -m pytest tests/e2e` after the frontend build.
+   only if the venv is missing; then `backend/.venv/bin/python -m pytest` from the repository
+   root (config in `pytest.ini`: `testpaths = tests/backend`, `pythonpath = backend`).
+2. **Frontend** — every step runs **inside `frontend/`**, where `tsconfig.json`, `vitest.config.ts`
+   and `node_modules/.bin` live: `(cd frontend && npm ci …)` only when `node_modules` is missing,
+   then `(cd frontend && npx tsc --noEmit)`, `(cd frontend && npx vitest run --config
+   vitest.config.ts)` and `(cd frontend && npm run build)`. `npx tsc --noEmit` must not be run from
+   the repository root: there is no root `tsconfig.json`, so it would silently type-check nothing.
+3. **End to end** — from the repository root, `backend/.venv/bin/python -m pytest tests/e2e` after
+   the frontend build.
 
 Each stage runs even if an earlier one failed; the script records failures and exits `1` if any
 stage failed, `0` otherwise. Dependency installation is the only step that may use the network —
@@ -699,9 +853,35 @@ container to become healthy.
 
 ## Limits and known limitations
 
+| Limit | Value | Enforced by |
+| --- | --- | --- |
+| Upload size | 10 MiB (`10 485 760` bytes) | `POST /api/datasets` (`file_too_large`), client pre-check |
+| Data rows in a file | 50 000 | `POST /api/datasets` (`too_many_rows`) |
+| Columns in a file | 200 | `POST /api/datasets` (`too_many_columns`) |
+| Minimum rows for detection | 10 | `POST /api/detect` (`insufficient_rows`) |
+| Sensitivity (contamination) | `0.001` – `0.5`, default `0.05` | `POST /api/detect` (`invalid_contamination`) |
+| Numeric columns pre-selected | up to 10 (`max_default_selected_columns`) | frontend default only, not a limit |
+| Detection response cells | 1 000 000 (`row_count × column_count`) | `POST /api/detect` (`dataset_too_large_for_detection`) |
+
+**Worst case of the self-contained detect response.** `POST /api/detect` returns every row with
+all original columns, so a 50 000-row, 200-column dataset would be 10 000 000 values. Two measures
+bound it:
+
+1. **The 10 MiB upload limit** already caps the raw text in `rows` at about 10 MiB (10 485 760
+   bytes of source text), because the values returned are the values that were uploaded.
+2. **The cell budget** caps `row_count × column_count` at **1 000 000**; a larger dataset is
+   refused with `422 dataset_too_large_for_detection` before the model runs. So 50 000 rows is
+   detectable only up to 20 columns, and 200 columns only up to 5 000 rows.
+
+At the budget the JSON body is roughly 10–12 MB (200 bytes per cell at most, typically much
+less), and `GZipMiddleware` reduces it to roughly 2–3 MB on the wire. The documented 10 000 rows
+× 10 columns case is 100 000 cells and about 1.5 MB. Upload and preview are not affected by the
+cell budget — a large file still previews with 5 sample rows.
+
+Other known limitations:
+
 - Only numeric columns are analysed; `text` and `datetime` columns are shown but never modelled.
 - No labelled evaluation: there is no ground truth, so no precision/recall is reported.
 - One file at a time; datasets live in process memory for 60 minutes and are lost on restart.
 - The server runs as a single process, so the store is not shared across replicas.
 - Scores are comparable only within one run, never across runs or datasets.
-- The maximum upload is 10 MiB / 50 000 rows / 200 columns.
