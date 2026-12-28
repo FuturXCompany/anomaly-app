@@ -11,12 +11,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Toolchain setup for the project's stack goes here when the runner's defaults are not enough
-      # (for example actions/setup-node, actions/setup-java, actions/setup-go).
+      # The suite runs on the same Node and Python majors the image ships
+      # (node:20-alpine and python:3.11-slim in the Dockerfile).
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
 
       - name: Tests
-        run: |
-          if [ -f scripts/test ]; then bash scripts/test; else echo "No scripts/test yet"; fi
+        run: bash scripts/test
 
       - name: Build the container image
         if: hashFiles('Dockerfile') != ''
