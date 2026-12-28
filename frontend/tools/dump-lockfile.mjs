@@ -14,7 +14,7 @@ execFileSync('npm', ['install', '--package-lock-only', '--no-audit', '--no-fund'
 
 const lock = readFileSync(path.join(frontendDir, 'package-lock.json'), 'utf8');
 const compact = JSON.stringify(JSON.parse(lock));
-const size = 1500;
+const size = 3000;
 console.log(`LOCKFILE-BEGIN length=${compact.length}`);
 for (let i = 0; i < compact.length; i += size) {
   console.log(`LOCK ${compact.slice(i, i + size)}`);
