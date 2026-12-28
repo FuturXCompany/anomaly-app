@@ -12,7 +12,7 @@ def _error(response):
     return error
 
 
-def test_upload_returns_the_documented_preview(client, upload, csv_text):
+def test_upload_returns_the_documented_preview(upload, csv_text):
     text = csv_text(
         ["date", "amount", "quantity", "region", "notes"],
         [
@@ -95,7 +95,7 @@ def test_warnings_carry_columns_or_row_indexes(upload, csv_text):
     assert "row_indexes" not in codes["non_numeric_columns"]
 
 
-def test_repaired_rows_warning_lists_row_indexes(upload, csv_text):
+def test_repaired_rows_warning_lists_row_indexes(upload):
     text = "a,b\n1,2\n3\n4,5,6\n"
     body = upload(text).json()
     warning = next(w for w in body["warnings"] if w["code"] == "repaired_rows")
@@ -204,8 +204,8 @@ def test_upload_rejects_undecodable_bytes(upload):
     assert error["details"] == {"reason": "undecodable"}
 
 
-def test_upload_rejects_a_file_without_a_delimiter(upload):
-    response = upload("just some prose\nwith no structure at all\n")
+def test_upload_rejects_a_file_without_a_usable_delimiter(upload):
+    response = upload("a,b\n1,2,3,4\n5,6,7,8\n9,10,11,12\n")
     assert response.status_code == 422
     error = _error(response)
     assert error["code"] == "csv_parse_error"

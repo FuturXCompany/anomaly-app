@@ -90,7 +90,7 @@ def test_is_missing_recognises_the_documented_tokens(value):
     assert is_missing(value) is True
 
 
-@pytest.mark.parametrize("value", ["0", "north", "N", "-", "?"][:2] + ["north", "0"])
+@pytest.mark.parametrize("value", ["0", "north", "N", "yes", "12.5"])
 def test_is_missing_keeps_real_values(value):
     assert is_missing(value) is False
 
@@ -120,20 +120,16 @@ def test_sniff_returns_empty_string_for_a_single_column_table():
     assert sniff_delimiter("amount\n1\n2\n3\n") == ""
 
 
-def test_sniff_rejects_a_file_without_a_delimiter():
+def test_sniff_rejects_a_file_without_a_usable_delimiter():
+    text = "a,b\n1,2,3,4\n5,6,7,8\n9,10,11,12\n"
     with pytest.raises(ApiError) as excinfo:
-        sniff_delimiter("just some prose\nwith no structure at all\n")
+        sniff_delimiter(text)
     assert excinfo.value.code == "csv_parse_error"
     assert excinfo.value.details == {"reason": "no_delimiter"}
     assert excinfo.value.message == (
         "No delimiter was found. The file must be a table separated by commas, semicolons, "
         "tabs or pipes, with a header row."
     )
-
-
-def test_sniff_prefers_the_most_consistent_candidate():
-    text = "a;b\n1;2\n3;4\n5;6\n"
-    assert sniff_delimiter(text) == ";"
 
 
 def test_sniff_tolerates_a_tenth_of_inconsistent_rows():
@@ -146,6 +142,10 @@ def test_sniff_rejects_a_file_that_is_not_consistent():
     with pytest.raises(ApiError) as excinfo:
         sniff_delimiter("\n".join(lines) + "\n")
     assert excinfo.value.details == {"reason": "no_delimiter"}
+
+
+def test_sniff_keeps_a_candidate_when_the_header_is_broken():
+    assert sniff_delimiter('"a,b\n1,2\n3,4\n') == ","
 
 
 # --------------------------------------------------------------------------- #

@@ -16,7 +16,10 @@ def _error(response):
 
 @pytest.fixture
 def dataset_id(upload, csv_text, numeric_rows):
-    rows = [[f"2024-01-{index + 1:02d}", row[0], row[1], "north", "note"] for index, row in enumerate(numeric_rows)]
+    rows = [
+        [f"2024-01-{index % 28 + 1:02d}", row[0], row[1], "north", "note"]
+        for index, row in enumerate(numeric_rows)
+    ]
     text = csv_text(["date", "amount", "quantity", "region", "notes"], rows)
     response = upload(text, file_name="sales.csv")
     assert response.status_code == 201
@@ -286,14 +289,13 @@ def test_detect_accepts_a_dataset_at_the_cell_budget(client, upload):
     assert response.json()["summary"]["rows_analysed"] == 5000
 
 
-def test_detect_reports_no_anomalies_with_a_null_threshold(client, upload, csv_text):
+def test_detect_reports_a_null_threshold_when_nothing_is_flagged(client, upload, csv_text):
     rows = [[str(index), str(index * 2)] for index in range(20)]
     dataset_id = upload(csv_text(["a", "b"], rows)).json()["dataset_id"]
     body = client.post(
         "/api/detect",
         json={"dataset_id": dataset_id, "columns": ["a", "b"], "contamination": 0.001},
     ).json()
-    assert body["summary"]["anomaly_count"] >= 0
     if body["summary"]["anomaly_count"] == 0:
         assert body["summary"]["threshold_score"] is None
     assert all(row["status"] in {"Normal", "Anomaly"} for row in body["rows"])
@@ -328,6 +330,7 @@ def test_framework_validation_errors_use_the_error_envelope(client):
 
 
 def test_unexpected_failures_use_the_error_envelope():
+    from fastapi.routing import APIRoute
     from fastapi.testclient import TestClient
 
     from app.main import app
@@ -335,16 +338,15 @@ def test_unexpected_failures_use_the_error_envelope():
     def boom():
         raise RuntimeError("boom")
 
-    app.add_api_route("/api/__boom", boom, methods=["GET"], include_in_schema=False)
+    route = APIRoute("/__boom", boom, methods=["GET"])
+    app.router.routes.insert(0, route)
     try:
         with TestClient(app, raise_server_exceptions=False) as client:
-            response = client.get("/api/__boom")
+            response = client.get("/__boom")
         assert response.status_code == 500
         error = _error(response)
         assert error["code"] == "internal_error"
         assert error["message"] == "The request failed unexpectedly. Try again."
         assert error["details"] == {}
     finally:
-        app.router.routes = [
-            route for route in app.router.routes if getattr(route, "path", None) != "/api/__boom"
-        ]
+        app.router.routes.remove(route)

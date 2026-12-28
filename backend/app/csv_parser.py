@@ -179,13 +179,14 @@ def sniff_delimiter(text: str) -> str:
             header_count = header.count(delimiter) + 1
         if header_count < 2:
             continue
-        counts: list[int | None] = [header_count]
+        counts: list[int] = [header_count]
         for line in lines[1:]:
-            counts.append(_field_count(line, delimiter))
-        valid = [count for count in counts if count is not None]
-        if not valid:
+            count = _field_count(line, delimiter)
+            if count is not None:
+                counts.append(count)
+        if not counts:
             continue
-        modal = Counter(valid).most_common(1)[0][0]
+        modal = Counter(counts).most_common(1)[0][0]
         if modal != header_count:
             continue
         share = sum(1 for count in counts if count == modal) / len(counts)
