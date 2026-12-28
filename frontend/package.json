@@ -5,6 +5,7 @@
   "description": "Web interface for the anomaly detection app",
   "scripts": {
     "dev": "vite",
+    "prebuild": "node tools/diag.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
