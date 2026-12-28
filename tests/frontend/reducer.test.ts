@@ -72,10 +72,10 @@ describe('reducer', () => {
   });
 
   it('selects the first 10 numeric columns by default after an upload', () => {
-    const state = reducer(
-      reducer(initialState, { type: 'config/loaded', config }),
-      { type: 'upload/succeeded', dataset: datasetWithNumericColumns(14) },
-    );
+    const state = reducer(reducer(initialState, { type: 'config/loaded', config }), {
+      type: 'upload/succeeded',
+      dataset: datasetWithNumericColumns(14),
+    });
     expect(state.phase).toBe('ready');
     expect(state.selectedColumns).toHaveLength(10);
     expect(state.selectedColumns[0]).toBe('num_1');
@@ -181,9 +181,7 @@ describe('selectors', () => {
   });
 
   it('sorts the anomaly score numerically in both directions', () => {
-    const asc = selectMatchingRows(
-      stateWithResults({ sort: { key: 'score', direction: 'asc' } }),
-    );
+    const asc = selectMatchingRows(stateWithResults({ sort: { key: 'score', direction: 'asc' } }));
     expect(asc[0].score).toBe(0.1023);
     expect(asc[asc.length - 1].score).toBe(0.95);
 

@@ -12,7 +12,7 @@ export function ErrorMessage({ error, id }: ErrorMessageProps) {
   return (
     <p className="error-message" id={id} data-error-code={error.code}>
       <span className="error-icon" aria-hidden="true">
-        \u26a0
+        {'\u26a0'}
       </span>
       <span className="error-label">Error:</span> {error.message}
     </p>

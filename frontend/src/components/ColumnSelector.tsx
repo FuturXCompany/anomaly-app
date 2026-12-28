@@ -44,7 +44,7 @@ export function ColumnSelector({
               />
               <label htmlFor={id}>{column.name}</label>
               {!numeric && (
-                <span className="column-note">not numeric \u2014 cannot be analysed</span>
+                <span className="column-note">{'not numeric \u2014 cannot be analysed'}</span>
               )}
             </li>
           );

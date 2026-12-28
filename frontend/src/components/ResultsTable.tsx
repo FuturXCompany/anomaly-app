@@ -59,16 +59,20 @@ export function ResultsTable({
   const pageRows = matching.slice(start, start + pageSize);
   const first = matching.length === 0 ? 0 : start + 1;
   const last = start + pageRows.length;
+  const caption =
+    `Showing ${formatCount(first)}\u2013${formatCount(last)} of ` +
+    `${formatCount(matching.length)} matching rows (${formatCount(results.rows.length)} total)`;
 
   const sortHeader = (key: string, label: string) => {
-    const active = sort?.key === key;
-    const ariaSort = active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none';
+    const active = sort !== null && sort.key === key;
+    const direction = sort?.direction;
+    const ariaSort = active ? (direction === 'asc' ? 'ascending' : 'descending') : 'none';
     return (
       <th key={key} scope="col" aria-sort={ariaSort}>
         <button type="button" className="sort-button" onClick={() => onSortChange(key)}>
           {label}
           <span aria-hidden="true">
-            {active ? (sort.direction === 'asc' ? ' \u25b2' : ' \u25bc') : ' \u2195'}
+            {active ? (direction === 'asc' ? ' \u25b2' : ' \u25bc') : ' \u2195'}
           </span>
         </button>
       </th>
@@ -97,10 +101,7 @@ export function ResultsTable({
 
       <div className="table-scroll">
         <table className="data-table results-table">
-          <caption>
-            Showing {formatCount(first)}\u2013{formatCount(last)} of {formatCount(matching.length)}{' '}
-            matching rows ({formatCount(results.rows.length)} total)
-          </caption>
+          <caption>{caption}</caption>
           <thead>
             <tr>
               {results.columns.map((column) => sortHeader(column.name, column.name))}
@@ -131,7 +132,9 @@ export function ResultsTable({
                   <td className="score-cell">{formatScore(row.score, decimals)}</td>
                   <td>
                     <span className={`status status-${row.status.toLowerCase()}`}>
-                      <span aria-hidden="true">{row.status === 'Anomaly' ? '\u25c6' : '\u25cf'}</span>{' '}
+                      <span aria-hidden="true">
+                        {row.status === 'Anomaly' ? '\u25c6' : '\u25cf'}
+                      </span>{' '}
                       {row.status}
                     </span>
                   </td>

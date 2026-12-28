@@ -1,4 +1,3 @@
-import { describe, expect, it } from 'vitest';
 import {
   ANOMALY_COLOR,
   NORMAL_COLOR,
