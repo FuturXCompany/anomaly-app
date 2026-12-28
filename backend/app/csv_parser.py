@@ -55,15 +55,6 @@ MSG_BROKEN_QUOTING = (
 
 _FLOAT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
 
-_DATE_HINT_RE = re.compile(
-    r"(?:\d{4}[-/.]\d{1,2}[-/.]\d{1,2})"
-    r"|(?:\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4})"
-    r"|(?:\d{1,2}:\d{2})"
-    r"|(?:^\s*\d{8}\s*$)"
-    r"|(?:\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b)",
-    re.IGNORECASE,
-)
-
 
 # --------------------------------------------------------------------------- #
 # Value helpers
@@ -312,14 +303,24 @@ def _column_names(header_fields: list[str]) -> tuple[list[str], list[str]]:
     return names, renamed
 
 
-def _parse_datetime_hits(values: list[str]) -> int:
-    """How many of the given values pandas can parse as a date/time."""
+def _datetime_hits(values: list[str]) -> int:
+    """How many of the given values pandas parses as a date or a time.
 
+    Every distinct string is parsed once, so a column with many repeated values
+    costs one parse per distinct value. A value that is itself a plain number is
+    never counted: a number is not a date, and pandas would otherwise read a
+    short numeric string as an offset from the epoch.
+    """
+
+    candidates = [value for value in dict.fromkeys(values) if parse_float(value) is None]
+    if not candidates:
+        return 0
     try:
         import pandas as pd
     except Exception:  # pragma: no cover - pandas is a hard dependency
         return 0
-    series = pd.Series(values, dtype="object")
+    series = pd.Series(candidates, dtype="object")
+    parsed = None
     with _warnings.catch_warnings():
         _warnings.simplefilter("ignore")
         for kwargs in ({"format": "mixed"}, {}):
@@ -327,22 +328,33 @@ def _parse_datetime_hits(values: list[str]) -> int:
                 parsed = pd.to_datetime(series, errors="coerce", **kwargs)
             except Exception:
                 continue
-            return int(parsed.notna().sum())
-    return 0
+            break
+    if parsed is None:
+        return 0
+    hits = {
+        value
+        for value, stamp in zip(candidates, parsed)
+        if not bool(pd.isna(stamp))
+    }
+    return sum(1 for value in values if value in hits)
 
 
 def _classify_column(values: list[str]) -> str:
-    """Return ``numeric``, ``datetime`` or ``text`` for one column."""
+    """Return ``numeric``, ``datetime`` or ``text`` for one column.
+
+    The documented rule is applied in order: ``numeric`` when at least 80 % of
+    the non-missing values parse as a float, otherwise ``datetime`` when at least
+    80 % of them parse with ``pandas.to_datetime(..., errors="coerce")``,
+    otherwise ``text``. No shape heuristic sits in front of pandas, so a column
+    such as ``2024-01`` is typed ``datetime`` exactly as pandas reads it.
+    """
 
     if not values:
         return "text"
     numeric_hits = sum(1 for value in values if parse_float(value) is not None)
     if numeric_hits / len(values) >= NUMERIC_COLUMN_THRESHOLD:
         return "numeric"
-    hints = [value for value in values if _DATE_HINT_RE.search(value)]
-    if len(hints) / len(values) < DATETIME_COLUMN_THRESHOLD:
-        return "text"
-    if _parse_datetime_hits(hints) / len(values) >= DATETIME_COLUMN_THRESHOLD:
+    if _datetime_hits(values) / len(values) >= DATETIME_COLUMN_THRESHOLD:
         return "datetime"
     return "text"
 
