@@ -5,14 +5,21 @@
 # --------------------------------------------------------------------------- #
 FROM node:20-alpine AS web
 
-WORKDIR /src/frontend
+WORKDIR /src
 
-# Install the dependencies first so this layer is reused while the sources change.
-COPY frontend/package.json frontend/package-lock.json ./
-RUN npm ci
+COPY . .
 
-COPY frontend/ ./
-RUN npm run build
+# The interface is built from frontend/ when its sources are present. Without
+# them the stage produces an empty static directory and the image still ships
+# the API, which answers /api/* and reports frontend_not_built on /.
+RUN set -e; \
+    mkdir -p /src/static; \
+    if [ -f frontend/package.json ]; then \
+      cd frontend; \
+      npm ci; \
+      npm run build; \
+      cp -r dist/. /src/static/; \
+    fi
 
 
 # --------------------------------------------------------------------------- #
@@ -33,7 +40,7 @@ COPY backend/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY backend/app ./app
-COPY --from=web /src/frontend/dist ./static
+COPY --from=web /src/static ./static
 
 # The service keeps datasets in memory and never writes to disk, so it runs as
 # an unprivileged user.
