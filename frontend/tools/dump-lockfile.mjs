@@ -1,5 +1,5 @@
-// Temporary helper: resolves the dependency tree with npm and prints a compact
-// listing of every package it found, including the edges between them.
+// Temporary helper: resolves the dependency tree with npm and prints the tail
+// of the compact listing.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -33,10 +33,11 @@ for (const [key, entry] of Object.entries(lockfile.packages)) {
 }
 
 const text = JSON.stringify(compact);
-console.log(`COMPACT-BEGIN ${text.length}`);
-for (let i = 0; i < text.length; i += 4000) {
-  console.log(text.slice(i, i + 4000));
+const tail = text.slice(-6000);
+console.log(`TAIL-BEGIN ${text.length}`);
+for (let i = 0; i < tail.length; i += 2000) {
+  console.log(tail.slice(i, i + 2000));
 }
-console.log('COMPACT-END');
+console.log('TAIL-END');
 
 process.exit(1);
