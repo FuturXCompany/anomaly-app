@@ -1,24 +1,28 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
 
 const frontendDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(frontendDir, '..');
 const setup = path.join(repoRoot, 'tests/frontend/setup.ts');
 
-console.log('DIAG setup exists:', existsSync(setup), existsSync(setup) ? statSync(setup).size : -1);
-console.log('DIAG repoRoot:', repoRoot);
+const server = await createServer({
+  configFile: path.join(frontendDir, 'vitest.config.ts'),
+  server: { middlewareMode: true },
+  appType: 'custom',
+  logLevel: 'silent',
+});
 
-try {
-  execFileSync(
-    'npx',
-    ['vitest', 'run', '--config', 'vitest.config.ts', 'tests/frontend/format.test.ts'],
-    { cwd: frontendDir, encoding: 'utf8', stdio: 'pipe' },
-  );
-  console.log('DIAG vitest passed');
-} catch (error) {
-  const output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
-  console.log('DIAG vitest head:');
-  console.log(output.split('\n').slice(0, 45).join('\n'));
-}
+console.log('DIAG root:', server.config.root);
+console.log('DIAG allow:', JSON.stringify(server.config.server.fs?.allow));
+console.log('DIAG exists:', existsSync(setup));
+
+const resolved = await server.pluginContainer.resolveId(setup);
+console.log('DIAG resolveId:', JSON.stringify(resolved));
+
+const id = resolved?.id ?? setup;
+const loaded = await server.pluginContainer.load(id);
+console.log('DIAG load:', loaded === null ? 'null' : `len=${loaded.code.length}`);
+
+await server.close();
