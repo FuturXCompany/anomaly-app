@@ -4,8 +4,9 @@ Upload a CSV dataset, run unsupervised anomaly detection on the numeric columns 
 inspect the flagged rows in an interactive chart and a filterable table. The processed dataset
 downloads as a CSV file.
 
-The whole product is one container image that serves the web interface and the JSON API from the
-same origin on port `8000`. It needs no credentials, no external services and no database.
+The server serves the web interface and the JSON API from the same origin on port `8000`, and the
+product is packaged as one container image. It needs no credentials, no external services and no
+database.
 
 ## How it works
 
@@ -21,7 +22,7 @@ same origin on port `8000`. It needs no credentials, no external services and no
 
 - Python 3.11 or newer
 - Node.js 20 or newer (only for the web interface)
-- Docker (only for the packaged image)
+- Docker (only for the container image)
 
 ## Run locally
 
@@ -39,12 +40,14 @@ backend/.venv/bin/uvicorn app.main:app --reload --port 8000 --app-dir backend
 cd frontend && npm ci && npm run dev
 ```
 
-### Whole product as it ships (http://localhost:8000)
+### Container image (http://localhost:8000 on the published port)
 
-```bash
-docker build -t anomaly-app .
-docker run --rm -p 8000:8000 anomaly-app
-```
+The product ships as a single image that serves the web interface and the API from one origin on
+port `8000`. The image is built from the `Dockerfile` at the repository root: the `ci` check builds
+it and starts it, and the release workflow builds, publishes and starts it, waiting for its
+`HEALTHCHECK` to report healthy. While the repository has no `Dockerfile`, those workflow steps are
+skipped and no image is built, so the two local commands above are how the product runs. The image
+contents and runtime configuration are described in [docs/architecture.md](docs/architecture.md).
 
 ## Run the tests
 
@@ -150,9 +153,11 @@ scores and statuses. **Scores are comparable only within one run**, never across
 
 ## Walk through the flow
 
-1. **Upload.** Drop a `.csv` file on the upload area or press *Choose file*. The file is checked
-   for extension, size and readability before it is sent. A file that cannot be read as CSV shows
-   an error next to the upload control and the page stays usable for another file.
+1. **Upload.** Drop a `.csv` file on the upload area or press *Choose file*. The file's extension
+   and size are checked in the browser before it is sent; whether the file can be read as CSV is
+   decided by the server, which answers with a message saying what is wrong. A file that cannot be
+   read as CSV shows an error next to the upload control and the page stays usable for another
+   file.
 2. **Preview.** The preview shows the number of data rows, every column in file order with a
    `numeric` / `datetime` / `text` badge and a missing-value count, the first 5 rows, and the
    warnings. If the file has no numeric column, the preview says so and detection cannot run.
@@ -165,9 +170,9 @@ scores and statuses. **Scores are comparable only within one run**, never across
    button and a hover tooltip showing the row's values, its anomaly score and its status. The
    table lists every original column plus `Anomaly Score` and `Status`, and can be filtered by
    status, sorted by any column and paged.
-6. **Export.** Press *Download CSV* to save the results. The file contains every original column
-   plus `Anomaly Score` and `Status`, in the same order as the table, with the same 4-decimal
-   scores. The file name is `<original name>_anomalies_<YYYYMMDD-HHmmss>.csv`.
+6. **Export.** Press *Download results as CSV* to save the results. The file contains every
+   original column plus `Anomaly Score` and `Status`, in the same order as the table, with the
+   same 4-decimal scores. The file name is `<original name>_anomalies_<YYYYMMDD-HHmmss>.csv`.
 
 ## API summary
 
@@ -230,14 +235,18 @@ Every non-2xx response has the same shape:
 
 ## Example dataset
 
-[`examples/sample.csv`](examples/sample.csv) is a 40-row sales extract with a date column, two
-numeric columns, a text column, one missing value and a few obvious outliers. Upload it to try the
-whole flow.
+[`examples/sample.csv`](examples/sample.csv) is a 40-row sales extract with five columns: a date
+column, two numeric columns (`amount`, `quantity`), two text columns (`region`, `notes`), two
+missing values and a few obvious outliers. Upload it to try the whole flow; the backend test suite
+uploads this file and runs detection on it.
 
 ## CI/CD
 
-- Every pull request runs the `ci` check: `bash scripts/test`, then the container image build and a
-  check that the container starts and becomes healthy. `main` accepts changes only through
-  reviewed pull requests with a green `ci` check.
-- Publishing a release builds the image, pushes `ghcr.io/futurxcompany/anomaly-app:<tag>` and
-  `:latest`, then starts the published image and waits for its health check to report healthy.
+- Every pull request runs the `ci` check, which runs `bash scripts/test`. When the repository has a
+  `Dockerfile` at its root, the same check also builds the container image and waits for the
+  container to become healthy; without one those two steps are skipped, so the check runs the test
+  suite only. `main` accepts changes only through reviewed pull requests with a green `ci` check.
+- Publishing a release builds the image from that `Dockerfile`, pushes
+  `ghcr.io/futurxcompany/anomaly-app:<tag>` and `:latest`, then starts the published image and
+  waits for its health check to report healthy. Without a `Dockerfile` in the repository the
+  release publishes no image.
