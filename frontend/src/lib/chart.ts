@@ -146,7 +146,7 @@ export function buildChartData(
   const anomalies = points(anomalyIndexes);
   const traces: PlotlyTrace[] = [];
 
-  traces.push({
+  const normalTrace: PlotlyTrace = {
     type: 'scattergl',
     mode: chart.mode === 'timeseries' ? 'lines+markers' : 'markers',
     name: 'Normal',
@@ -155,8 +155,11 @@ export function buildChartData(
     customdata: normal.customdata,
     hovertemplate,
     marker: { color: NORMAL_COLOR, size: 6, opacity: 0.75, symbol: 'circle' },
-    ...(chart.mode === 'timeseries' ? { line: { color: NORMAL_COLOR, width: 1 } } : {}),
-  });
+  };
+  if (chart.mode === 'timeseries') {
+    normalTrace.line = { color: NORMAL_COLOR, width: 1 };
+  }
+  traces.push(normalTrace);
 
   if (chart.showAnomalies) {
     traces.push({
@@ -204,9 +207,7 @@ export function buildChartLayout(
   const datetimeColumn = firstDatetimeColumn(results);
   const xTitle = chart.mode === 'timeseries' ? (datetimeColumn ?? 'Row index') : xColumn;
   const title =
-    chart.mode === 'timeseries'
-      ? `${yColumn} over ${xTitle}`
-      : `${yColumn} against ${xColumn}`;
+    chart.mode === 'timeseries' ? `${yColumn} over ${xTitle}` : `${yColumn} against ${xColumn}`;
 
   return {
     title: { text: title, font: { size: 16 } },
