@@ -149,4 +149,17 @@ describe('ResultsTable', () => {
     expect(rows[0]).toHaveAttribute('aria-selected', 'false');
     expect(rows[1]).toHaveAttribute('tabindex', '0');
   });
+
+  it('exposes the table as a grid, where a row may carry aria-selected', () => {
+    const { container } = renderTable({ selectedRowIndex: 1 });
+    const grid = screen.getByRole('grid');
+    expect(grid.tagName).toBe('TABLE');
+    expect(grid.querySelector('caption')).toHaveTextContent(
+      'Showing 1\u201312 of 12 matching rows (12 total)',
+    );
+    // The header cells keep their columnheader role inside the grid.
+    expect(screen.getAllByRole('columnheader')).toHaveLength(7);
+    const rows = container.querySelectorAll('tbody tr');
+    expect(rows[1]).toHaveAttribute('aria-selected', 'true');
+  });
 });

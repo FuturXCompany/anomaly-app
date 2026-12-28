@@ -100,7 +100,12 @@ export function ResultsTable({
       </fieldset>
 
       <div className="table-scroll">
-        <table className="data-table results-table">
+        {/*
+          The rows are selectable, so the table is exposed as a grid: `aria-selected`
+          is supported on a row inside a grid, not on a plain table row. The caption
+          names the grid and the header cells keep their columnheader role.
+        */}
+        <table className="data-table results-table" role="grid">
           <caption>{caption}</caption>
           <thead>
             <tr>
