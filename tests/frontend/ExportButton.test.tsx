@@ -20,13 +20,21 @@ beforeEach(() => {
   });
 });
 
-/** Reads a Blob as text through FileReader, which jsdom implements. */
+/**
+ * Reads a Blob as text through FileReader, which jsdom implements. The bytes are
+ * decoded here rather than with `readAsText`, because `readAsText` strips a
+ * leading byte-order mark and the export writes one so spreadsheets read the
+ * file as UTF-8.
+ */
 function readBlobText(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
+    reader.onload = () => {
+      const bytes = new Uint8Array(reader.result as ArrayBuffer);
+      resolve(new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes));
+    };
     reader.onerror = () => reject(reader.error);
-    reader.readAsText(blob);
+    reader.readAsArrayBuffer(blob);
   });
 }
 

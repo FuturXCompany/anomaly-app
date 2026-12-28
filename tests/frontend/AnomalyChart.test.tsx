@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { fireEvent, render, screen } from '@testing-library/react';
 import Plotly from 'plotly.js-dist-min';
 import { AnomalyChart } from '../../frontend/src/components/AnomalyChart';
@@ -47,14 +48,25 @@ function renderChart(
   selectedRowIndex: number | null = null,
 ) {
   const onChartChange = vi.fn();
-  render(
-    <AnomalyChart
-      results={detection}
-      chart={chart}
-      selectedRowIndex={selectedRowIndex}
-      onChartChange={onChartChange}
-    />,
-  );
+
+  // The chart is controlled: the parent applies each patch and passes the new
+  // state back down, so the controls always reflect the current selection.
+  function Harness() {
+    const [state, setState] = useState<ChartState>(chart);
+    return (
+      <AnomalyChart
+        results={detection}
+        chart={state}
+        selectedRowIndex={selectedRowIndex}
+        onChartChange={(patch) => {
+          onChartChange(patch);
+          setState((previous) => ({ ...previous, ...patch }));
+        }}
+      />
+    );
+  }
+
+  render(<Harness />);
   return { onChartChange };
 }
 
