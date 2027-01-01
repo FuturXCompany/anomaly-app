@@ -47,7 +47,7 @@ if [ -f frontend/package.json ]; then
     run_stage "frontend install" bash -c 'cd frontend && npm ci'
   fi
   run_stage "frontend typecheck" bash -c 'cd frontend && npx tsc --noEmit'
-  run_stage "frontend unit tests" bash -c 'set -o pipefail; cd frontend && npx vitest run --config vitest.config.ts 2>&1 | tail -n 150'
+  run_stage "frontend unit tests" bash -c 'cd frontend && npx vitest run --config vitest.config.ts > /tmp/vitest.log 2>&1; status=$?; echo "--- vitest output, last 150 lines ---"; tail -n 150 /tmp/vitest.log; echo "--- vitest output, lines before the summary ---"; tail -n 150 /tmp/vitest.log | head -n 120; exit $status'
   run_stage "frontend build" bash -c 'cd frontend && npm run build'
 else
   echo ""
